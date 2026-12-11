@@ -8,6 +8,10 @@ Online: [manteiga.monco.io](https://manteiga.monco.io)
 
 Abre o `index.html` num browser recente e escolhe **Loop**, **Demo** ou **Live**. O áudio é processado no próprio browser.
 
+## Privacidade
+
+Nada do que crias é enviado para servidores: os dados ficam no teu browser. Política de privacidade: <https://manteiga.monco.io/privacy.html>
+
 ## Licença
 
 MIT — ver [LICENSE](LICENSE).
