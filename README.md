@@ -8,6 +8,8 @@ Online: [manteiga.monco.io](https://manteiga.monco.io)
 
 Abre o `index.html` num browser recente e escolhe **Loop**, **Demo** ou **Live**. O áudio é processado no próprio browser.
 
+**⬇ WAV** exporta um ciclo do loop processado (WAV 24-bit), já com as caudas do ciclo anterior, alinhado à grelha do loop original — repete sem costura no DAW. A gravação é feita em tempo real, por isso demora entre uma e duas vezes a duração do loop.
+
 ## Privacidade
 
 Nada do que crias é enviado para servidores: os dados ficam no teu browser. Política de privacidade: <https://manteiga.monco.io/privacy.html>

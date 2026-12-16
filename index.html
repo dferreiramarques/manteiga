@@ -32,6 +32,7 @@ header{display:flex; align-items:center; gap:14px; padding:14px 18px 8px; flex-w
   border-radius:10px; padding:9px 14px; font-size:13px; font-weight:700; cursor:pointer;
   display:flex; align-items:center; gap:6px; transition:background .15s, transform .05s;}
 .tbtn:active{transform:translateY(1px);}
+.tbtn:disabled{cursor:progress; opacity:.75;}
 .tbtn.on{background:var(--butter); color:#241812; border-color:var(--butter);}
 .tbtn.rec{background:var(--hot); color:#fff; border-color:var(--hot);}
 select.tbtn{appearance:none; padding-right:26px;
@@ -115,6 +116,7 @@ footer b{color:var(--butter);}
     <button class="tbtn" id="btnDemo">🥁 Demo</button>
     <button class="tbtn" id="btnMic">🎙️ Live</button>
     <button class="tbtn" id="btnPlay">▶ Play</button>
+    <button class="tbtn" id="btnExport" title="Exportar um ciclo do loop processado (WAV 24-bit, em tempo real)">⬇ WAV</button>
     <select class="tbtn" id="presetSel"></select>
     <button class="tbtn" id="btnDice" title="Preset aleatório">🎲</button>
   </div>
@@ -311,6 +313,26 @@ class Ducker extends AudioWorkletProcessor{
   }
 }
 registerProcessor("ducker",Ducker);
+
+/* ---- Tap: grava um intervalo exato de frames da saída (exportação WAV) ---- */
+class Tap extends AudioWorkletProcessor{
+  constructor(){super(); this.job=null;
+    this.port.onmessage=e=>{ const m=e.data;
+      if(m.cmd==="start") this.job={start:m.start,n:m.frames,
+        L:new Float32Array(m.frames),R:new Float32Array(m.frames)};
+      else if(m.cmd==="cancel") this.job=null; };}
+  process(inputs){
+    const j=this.job; if(!j) return true;
+    const inp=inputs[0], l=inp&&inp[0], r=inp&&(inp[1]||inp[0]);
+    const N=l?l.length:128;
+    if(l) for(let i=0;i<N;i++){ const k=currentFrame+i-j.start;
+      if(k>=0&&k<j.n){ j.L[k]=l[i]; j.R[k]=r[i]; } }
+    if(currentFrame+N>=j.start+j.n){
+      this.port.postMessage({L:j.L,R:j.R},[j.L.buffer,j.R.buffer]); this.job=null; }
+    return true;
+  }
+}
+registerProcessor("tap",Tap);
 `;
 let NO_WORKLET=false;
 const workletReady = (async()=>{
@@ -650,6 +672,9 @@ function buildMaster(){
   chainOut.connect(master.hp);
   master.hp.connect(master.lp).connect(master.air).connect(master.hr).connect(master.clip)
     .connect(master.out).connect(master.analyser).connect(AC.destination);
+  if(!NO_WORKLET){ // sem saídas → o browser processa-o sempre, mesmo sem ligação ao destino
+    master.tap=new AudioWorkletNode(AC,"tap",{numberOfInputs:1,numberOfOutputs:0});
+    master.out.connect(master.tap); }
 
   const row=$("#masterRow");
   const card=document.createElement("div"); card.className="mod"; row.appendChild(card);
@@ -744,6 +769,7 @@ function rebuildSmooth(){
 
 /* ---------------- sources ---------------- */
 let buffer=null, playing=false, srcNode=null, micStream=null, micNode=null, mode="demo";
+let srcT0=0, srcName="demo";
 function makeDemoLoop(){ // loop 4/4 sintetizado a 110 BPM, 2 compassos
   const bpm=110, spb=60/bpm, len=spb*8, sr=AC.sampleRate;
   const b=AC.createBuffer(2,len*sr,sr);
@@ -774,15 +800,74 @@ async function startPlayback(){
   } else {
     if(!buffer) buffer=makeDemoLoop();
     srcNode=AC.createBufferSource(); srcNode.buffer=buffer; srcNode.loop=true;
-    srcNode.connect(srcBus); srcNode.start(); playing=true;
+    srcT0=AC.currentTime+.03; // instante exato do 1.º ciclo (a exportação alinha-se por ele)
+    srcNode.connect(srcBus); srcNode.start(srcT0); playing=true;
   }
   $("#btnPlay").textContent="⏹ Stop"; $("#btnPlay").classList.add("on");
 }
 function stopPlayback(){
+  cancelExport?.();
   if(srcNode){try{srcNode.stop();}catch(e){} srcNode=null;}
   if(micNode){micNode.disconnect(); micNode=null;}
   if(micStream){micStream.getTracks().forEach(t=>t.stop()); micStream=null;}
   playing=false; $("#btnPlay").textContent="▶ Play"; $("#btnPlay").classList.remove("on");
+}
+
+/* ---------------- exportar WAV ----------------
+   Grava, em tempo real, exatamente um ciclo do loop já em regime (com as caudas do ciclo
+   anterior), começando numa fronteira do loop + latência da cadeia. O ficheiro fica alinhado
+   à grelha do loop original e repete sem costura no DAW. */
+let cancelExport=null;
+function chainLatency(){ // latência dos nós com oversampling/lookahead ativos
+  let l=LAT.ws; // clip do master
+  for(const id of order){ const m=modules.find(x=>x.id===id); if(m.bypass) continue;
+    if(id==="comp") l+=LAT.comp; else if(id==="sat"||id==="more") l+=LAT.ws; }
+  return l;
+}
+function encodeWav(chs,sr){ // PCM 24-bit
+  const n=chs[0].length, nc=chs.length, size=n*nc*3;
+  const ab=new ArrayBuffer(44+size), v=new DataView(ab);
+  const str=(o,s)=>{for(let i=0;i<s.length;i++)v.setUint8(o+i,s.charCodeAt(i));};
+  str(0,"RIFF"); v.setUint32(4,36+size,true); str(8,"WAVE"); str(12,"fmt ");
+  v.setUint32(16,16,true); v.setUint16(20,1,true); v.setUint16(22,nc,true);
+  v.setUint32(24,sr,true); v.setUint32(28,sr*nc*3,true); v.setUint16(32,nc*3,true);
+  v.setUint16(34,24,true); str(36,"data"); v.setUint32(40,size,true);
+  let o=44;
+  for(let i=0;i<n;i++) for(let c=0;c<nc;c++){
+    const s=Math.round(clamp(chs[c][i],-1,1)*8388607);
+    v.setUint8(o,s&255); v.setUint8(o+1,(s>>8)&255); v.setUint8(o+2,(s>>16)&255); o+=3; }
+  return new Blob([ab],{type:"audio/wav"});
+}
+function downloadBlob(blob,name){
+  const a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download=name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href),10000);
+}
+async function exportWav(){
+  if(cancelExport||!READY) return;
+  if(mode==="mic"){ alert("A exportação funciona com Loop ou Demo (não com Live)."); return; }
+  if(!master.tap){ alert("Exportar precisa de AudioWorklet — serve a página por HTTP."); return; }
+  if(!playing) await startPlayback();
+  if(!srcNode) return;
+  const sr=AC.sampleRate, frames=srcNode.buffer.length, dur=frames/sr, lat=chainLatency();
+  // ciclo k ≥ 1 (o anterior já tocou → caudas incluídas) e com margem para a mensagem chegar
+  const k=Math.max(1,Math.ceil((AC.currentTime+.15-srcT0-lat)/dur));
+  const start=Math.round(srcT0*sr)+k*frames+Math.round(lat*sr);
+  const startT=start/sr, endT=startT+dur;
+  const btn=$("#btnExport"); btn.disabled=true; btn.classList.add("rec");
+  const data=await new Promise(res=>{
+    cancelExport=()=>{ master.tap.port.postMessage({cmd:"cancel"}); res(null); };
+    master.tap.port.onmessage=e=>res(e.data);
+    master.tap.port.postMessage({cmd:"start",start,frames});
+    const tick=()=>{ if(!cancelExport) return; const t=AC.currentTime;
+      btn.textContent=t<startT?"⏳ ciclo…":"⏺ "+Math.round(clamp((t-startT)/dur,0,1)*100)+"%";
+      setTimeout(tick,100); };
+    tick();
+  });
+  cancelExport=null; btn.disabled=false; btn.classList.remove("rec"); btn.textContent="⬇ WAV";
+  if(!data) return;
+  const safe=srcName.replace(/[^\w\- ]+/g,"").trim()||"loop";
+  downloadBlob(encodeWav([data.L,data.R],sr),`${safe}-manteiga.wav`);
 }
 
 /* ---------------- SPREAD (magnitude) ---------------- */
@@ -897,11 +982,13 @@ $("#fileIn").onchange=async e=>{
   const f=e.target.files[0]; if(!f)return;
   const ab=await f.arrayBuffer();
   buffer=await AC.decodeAudioData(ab); mode="file";
+  srcName=f.name.replace(/\.[^.]+$/,"");
   $("#btnDemo").classList.remove("on"); $("#btnMic").classList.remove("on");
   $("#btnLoad").classList.add("on");
   if(playing)startPlayback();
 };
-$("#btnDemo").onclick=()=>{ mode="demo"; buffer=makeDemoLoop();
+$("#btnExport").onclick=()=>exportWav();
+$("#btnDemo").onclick=()=>{ mode="demo"; buffer=makeDemoLoop(); srcName="demo";
   $("#btnLoad").classList.remove("on"); $("#btnMic").classList.remove("on");
   $("#btnDemo").classList.add("on"); if(playing)startPlayback(); };
 $("#btnMic").onclick=()=>{ mode=(mode==="mic")?"demo":"mic";
