@@ -33,6 +33,7 @@ header{display:flex; align-items:center; gap:14px; padding:14px 18px 8px; flex-w
   display:flex; align-items:center; gap:6px; transition:background .15s, transform .05s;}
 .tbtn:active{transform:translateY(1px);}
 .tbtn:disabled{cursor:progress; opacity:.75;}
+#btnDel:disabled{cursor:default; opacity:.4;}
 .tbtn.on{background:var(--butter); color:#241812; border-color:var(--butter);}
 .tbtn.rec{background:var(--hot); color:#fff; border-color:var(--hot);}
 select.tbtn{appearance:none; padding-right:26px;
@@ -119,6 +120,11 @@ footer b{color:var(--butter);}
     <button class="tbtn" id="btnExport" title="Exportar um ciclo do loop processado (WAV 24-bit, em tempo real)">⬇ WAV</button>
     <select class="tbtn" id="presetSel"></select>
     <button class="tbtn" id="btnDice" title="Preset aleatório">🎲</button>
+    <button class="tbtn" id="btnSave" title="Guardar o som atual como preset (fica neste browser)">💾</button>
+    <button class="tbtn" id="btnDel" title="Apagar o preset selecionado (só os teus)">🗑</button>
+    <button class="tbtn" id="btnExportPresets" title="Exportar os teus presets (JSON)">⇩ JSON</button>
+    <button class="tbtn" id="btnImportPresets" title="Importar presets (JSON)">⇧ JSON</button>
+    <input type="file" id="presetIn" accept="application/json,.json">
   </div>
 </header>
 
@@ -944,11 +950,105 @@ function loadPreset(p){
   modules.forEach(m=>{ if(!m.lock) m.load(p[m.id]); });
   setMag(p.mag??1); rebuildSmooth();
 }
+
+/* ---------------- presets do utilizador ----------------
+   Guardados só neste browser (localStorage); exportar/importar em JSON para levar
+   para outro browser ou partilhar. */
+const USER_KEY="manteiga.presets.v1";
+let USER_PRESETS={};
+function loadUserPresets(){ // depois do init: a validação precisa dos knobs já criados
+  try{ USER_PRESETS=sanitizeBank(JSON.parse(localStorage.getItem(USER_KEY)||"{}")); }catch(e){}
+  refreshPresetSel();
+}
+function storeUserPresets(){
+  try{ localStorage.setItem(USER_KEY,JSON.stringify(USER_PRESETS)); return true; }
+  catch(e){ alert("Não foi possível guardar neste browser (armazenamento bloqueado ou cheio). Exporta os presets para não os perderes."); return false; }
+}
+function currentPreset(){
+  const p={mag:+MAG.toFixed(4),order:[...order]};
+  modules.forEach(m=>{ const s=m.state();
+    for(const k in s) if(typeof s[k]==="number") s[k]=+s[k].toFixed(4);
+    p[m.id]=s; });
+  return p;
+}
+/* Aceita só o que a app conhece: valores numéricos/booleanos dos módulos e uma ordem válida. */
+function sanitizePreset(p){
+  if(!p||typeof p!=="object") return null;
+  const out={}; let any=false;
+  if(Number.isFinite(p.mag)) out.mag=clamp(p.mag,0,1.25);
+  const ids=modules.map(m=>m.id);
+  if(Array.isArray(p.order)&&p.order.length===ids.length&&ids.every(id=>p.order.includes(id))
+     &&p.order[0]==="boom"&&p.order[p.order.length-1]==="more") out.order=[...p.order];
+  for(const id of ids){ const s=p[id]; if(!s||typeof s!=="object") continue;
+    const c={};
+    for(const k in s){ const v=s[k];
+      if(k==="bypass"&&typeof v==="boolean") c.bypass=v;
+      else if(Number.isFinite(v)&&(k.startsWith("seg_")||k in (modules.find(m=>m.id===id).knobs))) c[k]=v; }
+    out[id]=c; any=true; }
+  return any?out:null;
+}
+function sanitizeBank(b){
+  const out={}; if(!b||typeof b!=="object") return out;
+  for(const name in b){ const n=String(name).trim().slice(0,60); const p=sanitizePreset(b[name]);
+    if(n&&p) out[n]=p; }
+  return out;
+}
+function uniqueName(n){ if(!(n in USER_PRESETS)) return n;
+  let i=2; while(`${n} (${i})` in USER_PRESETS) i++; return `${n} (${i})`; }
+
+function refreshPresetSel(selected){
+  const sel=$("#presetSel"); sel.innerHTML="";
+  const group=(label,names,prefix)=>{ if(!names.length) return;
+    const g=document.createElement("optgroup"); g.label=label;
+    names.forEach(n=>{ const o=document.createElement("option"); o.value=prefix+n; o.textContent=n; g.appendChild(o); });
+    sel.appendChild(g); };
+  group("Fábrica",Object.keys(PRESETS),"f:");
+  group("Os meus",Object.keys(USER_PRESETS).sort((a,b)=>a.localeCompare(b,"pt")),"u:");
+  if(selected&&[...sel.options].some(o=>o.value===selected)) sel.value=selected;
+  $("#btnDel").disabled=!sel.value.startsWith("u:");
+}
+function selectedPreset(){ const v=$("#presetSel").value;
+  return v.startsWith("u:")?USER_PRESETS[v.slice(2)]:PRESETS[v.slice(2)]; }
+
 (()=>{ const sel=$("#presetSel");
-  Object.keys(PRESETS).forEach(k=>{const o=document.createElement("option");
-    o.textContent=k; sel.appendChild(o);});
-  sel.onchange=()=>loadPreset(PRESETS[sel.value]);
+  refreshPresetSel();
+  sel.onchange=()=>{ $("#btnDel").disabled=!sel.value.startsWith("u:"); loadPreset(selectedPreset()); };
 })();
+$("#btnSave").onclick=()=>{
+  if(!READY) return;
+  const cur=$("#presetSel").value;
+  const name=(prompt("Nome do preset:",cur.startsWith("u:")?cur.slice(2):"")||"").trim().slice(0,60);
+  if(!name) return;
+  if(name in USER_PRESETS&&!confirm(`Substituir o preset "${name}"?`)) return;
+  USER_PRESETS[name]=currentPreset();
+  if(storeUserPresets()) refreshPresetSel("u:"+name);
+};
+$("#btnDel").onclick=()=>{
+  const v=$("#presetSel").value; if(!v.startsWith("u:")) return;
+  const name=v.slice(2);
+  if(!confirm(`Apagar o preset "${name}"? Não é possível desfazer.`)) return;
+  delete USER_PRESETS[name]; storeUserPresets(); refreshPresetSel();
+};
+$("#btnExportPresets").onclick=()=>{
+  const n=Object.keys(USER_PRESETS).length;
+  if(!n){ alert("Ainda não tens presets guardados (💾)."); return; }
+  const json=JSON.stringify({app:"manteiga",version:1,presets:USER_PRESETS},null,2);
+  downloadBlob(new Blob([json],{type:"application/json"}),"manteiga-presets.json");
+};
+$("#btnImportPresets").onclick=()=>$("#presetIn").click();
+$("#presetIn").onchange=async e=>{
+  const f=e.target.files[0]; e.target.value=""; if(!f) return;
+  let bank;
+  try{ const j=JSON.parse(await f.text());
+    bank=sanitizeBank(j&&j.app==="manteiga"&&j.presets?j.presets:j); }
+  catch(err){ alert("Ficheiro inválido: não é JSON."); return; }
+  const names=Object.keys(bank);
+  if(!names.length){ alert("Não encontrei presets do Manteiga neste ficheiro."); return; }
+  let last;
+  for(const n of names){ last=uniqueName(n); USER_PRESETS[last]=bank[n]; }
+  if(storeUserPresets()) refreshPresetSel("u:"+last);
+  alert(`${names.length} preset(s) importado(s).`);
+};
 $("#btnDice").onclick=()=>{
   if(!READY)return;
   modules.forEach(m=>{ if(!m.lock) m.randomize(); });
@@ -1008,7 +1108,7 @@ $("#btnPlay").onclick=()=>{ playing?stopPlayback():startPlayback(); };
     buildCard(m); await m.build(m.card);
   }
   READY=true;
-  renderRack(); rebuild(); setMag(1); drawScope();
+  renderRack(); rebuild(); setMag(1); drawScope(); loadUserPresets();
   if(NO_WORKLET){
     const f=document.querySelector("footer");
     const w=document.createElement("span");

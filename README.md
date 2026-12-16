@@ -10,6 +10,8 @@ Abre o `index.html` num browser recente e escolhe **Loop**, **Demo** ou **Live**
 
 **⬇ WAV** exporta um ciclo do loop processado (WAV 24-bit), já com as caudas do ciclo anterior, alinhado à grelha do loop original — repete sem costura no DAW. A gravação é feita em tempo real, por isso demora entre uma e duas vezes a duração do loop.
 
+**💾** guarda o som atual como preset neste browser (aparece em "Os meus"); **🗑** apaga o preset selecionado; **⇩ JSON** / **⇧ JSON** exportam e importam os teus presets para os levares para outro browser ou partilhares.
+
 ## Privacidade
 
 Nada do que crias é enviado para servidores: os dados ficam no teu browser. Política de privacidade: <https://manteiga.monco.io/privacy.html>
